@@ -45,6 +45,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
 heic = ["pillow-heif>=0.16"]
+# `stallkit video`: room-tour clips with depth parallax (Depth Anything V2 Small, ONNX).
+video = ["onnxruntime>=1.17", "numpy>=1.24", "opencv-python-headless>=4.8", "imageio-ffmpeg>=0.4.9"]
 
 [project.urls]
 Homepage = "https://github.com/MoneyPrintLabs/stallkit"

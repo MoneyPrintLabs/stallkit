@@ -625,6 +625,25 @@ class EtsyClient:
             files={**files, **{k: (None, v) for k, v in data.items()}},
         )
 
+    def upload_listing_video(self, listing_id: int, video: Path, *, name: str | None = None) -> dict[str, Any]:
+        """uploadListingVideo (listings_w): POST /shops/{shop_id}/listings/{listing_id}/videos,
+        multipart/form-data with `video` (binary) and `name`. Etsy keeps one video per
+        listing: a new upload replaces the old one. Etsy takes 5-15 second clips up to
+        100 MB; the answer is a ListingVideo (video_id, height, width, video_state)."""
+        if video.suffix.lower() not in (".mp4", ".mov"):
+            raise ValidationError(f"{video.name}: Etsy listing videos must be .mp4 or .mov")
+        size = video.stat().st_size
+        if size > 100 * 1024 * 1024:
+            raise ValidationError(f"{video.name}: {size // (1024 * 1024)} MB is over Etsy's 100 MB video limit")
+        mime = "video/mp4" if video.suffix.lower() == ".mp4" else "video/quicktime"
+        with video.open("rb") as handle:
+            body = handle.read()
+        return self.request(
+            "POST",
+            f"/shops/{self.shop_id()}/listings/{listing_id}/videos",
+            files={"video": (video.name, body, mime), "name": (None, (name or video.name)[:250])},
+        )
+
     def upload_listing_file(
         self, listing_id: int, path: Path, *, rank: int = 1, name: str | None = None
     ) -> dict[str, Any]:

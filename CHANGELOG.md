@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `stallkit video`: a 5-15 second room-tour clip for a listing, made only from its own mockup photos. Each photo
+  plays as a slow dolly-in with depth parallax (near furniture grows and drifts faster than the wall), shots are
+  crossfaded, and the clip fades in and out (1920x1280, H.264). `video make` builds a clip from photos on disk,
+  `video upload` sends one to a listing (`uploadListingVideo`; Etsy keeps one per listing), and `video listing`
+  downloads a listing's photos by position, builds the clip and can upload it. Depth comes from Depth Anything V2
+  Small (Apache-2.0), downloaded once and hash-checked; install with `pip install "stallkit[video]"`.
+- `EtsyClient.upload_listing_video()`.
+
 ## [0.3.3] — 2026-10-04
 
 ### Changed

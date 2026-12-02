@@ -719,6 +719,27 @@ Task Scheduler or cron.
 
 ---
 
+## Listing videos (optional)
+
+Etsy shows one 5-15 second video per listing, and it plays first in search on many devices.
+`stallkit video` makes one from the listing's own mockups, nothing invented: each photo plays as
+a slow dolly-in with depth parallax (the bed and lamps move faster than the wallpaper behind them),
+the shots crossfade, and the clip fades in and out. Install the extra once:
+
+```sh
+pip install "stallkit[video]"
+```
+
+```sh
+stallkit video make tour.mp4 room1.jpg room2.jpg room3.jpg   # 3 photos -> about 11 s
+stallkit video upload 1234567890 tour.mp4                    # replaces the listing's video
+stallkit video listing 1234567890 --ranks 1,4,5 --upload     # photos 1, 4 and 5 of the listing
+```
+
+The depth model (Depth Anything V2 Small, Apache-2.0, 19 MB) is downloaded on first use to
+`~/.stallkit/models` and checked against its SHA-256. Everything runs on your computer's CPU;
+an 11 second clip takes about a minute.
+
 ## Command reference
 
 | Command | What it does |
