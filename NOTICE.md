@@ -34,6 +34,17 @@ does not drive Etsy's seller interface, and stores no Etsy session cookies.
 | [python-dotenv](https://github.com/theskumar/python-dotenv) | BSD-3-Clause |
 | [Pillow](https://github.com/python-pillow/Pillow) | MIT-CMU |
 
+Optional, for `stallkit video` (the `video` extra): [onnxruntime](https://github.com/microsoft/onnxruntime) (MIT),
+[NumPy](https://github.com/numpy/numpy) (BSD-3-Clause), [opencv-python-headless](https://github.com/opencv/opencv-python)
+(Apache-2.0 / MIT), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) (BSD-2-Clause; it ships an FFmpeg binary
+under the LGPL/GPL).
+
+`stallkit video` downloads one model on first use, to `~/.stallkit/models`, and checks its SHA-256; it is not part of
+this repository: **Depth Anything V2 Small** by Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng
+and Hengshuang Zhao, Apache License 2.0, in the q4f16 ONNX export
+(https://huggingface.co/onnx-community/depth-anything-v2-small) as bundled by
+[antfu/img-auto-parallax](https://github.com/antfu/img-auto-parallax) (MIT), whose depth-parallax idea the clip follows.
+
 Development only: [pytest](https://github.com/pytest-dev/pytest) (MIT),
 [ruff](https://github.com/astral-sh/ruff) (MIT).
 

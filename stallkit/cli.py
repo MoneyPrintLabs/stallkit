@@ -2156,6 +2156,72 @@ def shops_remove(
     _ok(f"Removed {shop_id}. Its listings and orders on Etsy are unchanged.")
 
 
+video_app = typer.Typer(
+    help="Optional: a 5-15 s room-tour video for a listing, made from its own mockups.",
+    no_args_is_help=True,
+)
+app.add_typer(video_app, name="video")
+
+
+@video_app.command("make")
+def video_make(
+    out: Path = typer.Argument(..., help="The .mp4 to write."),
+    images: list[Path] = typer.Argument(..., help="1-4 mockup photos, in the order they play."),
+    shot: float = typer.Option(4.2, "--shot", help="Seconds per photo (crossfades overlap 0.7 s)."),
+    width: int = typer.Option(1920, "--width", help="Video width in pixels (height is 2/3 of it)."),
+) -> None:
+    """Make a room-tour clip: slow dolly-in with depth parallax on each photo, crossfaded."""
+    from . import video as video_mod
+
+    info = video_mod.make_reel(images, out, shot_s=shot, width=width)
+    _ok(f"{info['path']}: {info['width']}x{info['height']}, {info['seconds']} s")
+
+
+@video_app.command("upload")
+def video_upload(
+    listing_id: int = typer.Argument(..., help="The listing that gets the video."),
+    file: Path = typer.Argument(..., help="An .mp4 or .mov of 5-15 s, at most 100 MB."),
+) -> None:
+    """Upload a video to a listing. Etsy keeps one per listing; this replaces it."""
+    with _client() as client:
+        res = client.upload_listing_video(listing_id, file)
+    _ok(f"listing {listing_id}: video {res.get('video_id')} ({res.get('video_state')})")
+
+
+@video_app.command("listing")
+def video_listing(
+    listing_id: int = typer.Argument(..., help="The listing whose photos make the clip."),
+    ranks: str = typer.Option("1,2,3", "--ranks", help="Which photos to use, by position, e.g. 1,4,5."),
+    out_dir: Path = typer.Option(Path("."), "--out", help="Folder for the photos and the .mp4."),
+    upload: bool = typer.Option(False, "--upload", help="Also upload the clip to the listing."),
+) -> None:
+    """Download a listing's photos by position, make the clip, and optionally upload it."""
+    import httpx
+
+    from . import video as video_mod
+
+    want = [int(r) for r in ranks.split(",") if r.strip()]
+    work = out_dir / f"video-{listing_id}"
+    work.mkdir(parents=True, exist_ok=True)
+    with _client() as client:
+        imgs = client.listing_images(listing_id)
+        imgs = imgs.get("results", []) if isinstance(imgs, dict) else imgs
+        by_rank = {int(i["rank"]): i for i in imgs}
+        missing = [r for r in want if r not in by_rank]
+        if missing:
+            raise ValidationError(f"listing {listing_id} has no photo at position {missing}")
+        paths = []
+        for r in want:
+            p = work / f"{r:02d}.jpg"
+            p.write_bytes(httpx.get(by_rank[r]["url_fullxfull"], timeout=120, follow_redirects=True).content)
+            paths.append(p)
+        info = video_mod.make_reel(paths, work / f"{listing_id}.mp4")
+        _ok(f"{info['path']}: {info['width']}x{info['height']}, {info['seconds']} s")
+        if upload:
+            res = client.upload_listing_video(listing_id, Path(info["path"]))
+            _ok(f"uploaded: video {res.get('video_id')} ({res.get('video_state')})")
+
+
 def main() -> None:
     """Entry point. Turns library errors into clean CLI output."""
     try:
