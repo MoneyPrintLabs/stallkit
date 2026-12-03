@@ -10,6 +10,13 @@
     POST /api/orders/import-tracking         raw CSV body -> parsed rows (no Etsy call)
     GET  /api/orders/drafts                  carriers and numbers not sent yet (this computer)
     POST /api/orders/drafts {rows:[{receipt_id, carrier_name, tracking_code, note_to_buyer?}]}
+    GET  /api/orders/{id}/print?dpi=&repeats=  what each item's print-ready file would be
+    POST /api/orders/{id}/print {dpi?, repeats?, bleed?} make them (print-files/orders/<id>/; local)
+    POST /api/orders/{id}/print/open         show that folder
+    GET/POST /api/partner                    the seller's production partner (address, token, costs)
+    POST /api/orders/{id}/partner {confirm: true, force?}  send the order to that partner
+    POST /api/orders/print-waiting {dpi?}    job "print": make them for every waiting order
+                                             that has none yet (the page asks when it opens)
 
 Etsy facts (checked against the OpenAPI spec, 3.0.0): getShopReceipts filters
 was_paid / was_shipped / was_delivered / was_canceled (booleans), sort_on
@@ -31,6 +38,7 @@ import csv
 import functools
 import io
 import json
+import logging
 import re
 import threading
 import time
@@ -66,6 +74,7 @@ SHIPPED_SCAN_LIMIT = 1000  # shipped receipts changed this month, read to count 
 EXPORT_LIMIT = 1000       # receipts in one CSV export
 MAX_PER_PAGE = 100
 SHIP_MAX_ROWS = 500
+log = logging.getLogger("stallkit.web")
 QUICK_ATTEMPTS = 2        # a page is waiting: two tries per Etsy request, not five
 IMPORT_MAX_BYTES = 2 * 1024 * 1024
 LIST_TTL = 60.0           # receipts and counts: re-read after a minute
@@ -119,6 +128,13 @@ def register(r: Router, ctx: AppContext) -> None:
     r.post("/api/orders/import-tracking", api.import_tracking)
     r.get("/api/orders/drafts", api.get_drafts)
     r.post("/api/orders/drafts", api.save_drafts)
+    r.get("/api/orders/{id:int}/print", api.print_plan)
+    r.post("/api/orders/{id:int}/print", api.make_print)
+    r.post("/api/orders/{id:int}/print/open", api.open_print)
+    r.post("/api/orders/print-waiting", api.print_waiting)
+    r.get("/api/partner", api.get_partner)
+    r.post("/api/partner", api.set_partner)
+    r.post("/api/orders/{id:int}/partner", api.send_to_partner)
 
 
 # --- pure helpers (tested directly) -----------------------------------------------------
@@ -184,6 +200,10 @@ def flatten(receipt: dict[str, Any], tab: str | None = None) -> dict[str, Any]:
             "listing_id": txn.get("listing_id"),
             "listing_image_id": txn.get("listing_image_id"),
             "thumb": None,
+            # Whether the listing's print file is on this computer (drop.printfiles),
+            # filled in by the page's answer; a digital item needs none.
+            "print_file": None,
+            "_digital": bool(txn.get("is_digital")),
         })
     shipments = [
         {
@@ -208,6 +228,9 @@ def flatten(receipt: dict[str, Any], tab: str | None = None) -> dict[str, Any]:
         "shipments": shipments,
         "status": receipt_status(receipt, tab),
         "is_gift": bool(receipt.get("is_gift")),
+        # When it must ship by (Etsy counts a late shipment against the shop's rating).
+        "ship_by": receipt.get("expected_ship_date")
+        if isinstance(receipt.get("expected_ship_date"), (int, float)) else None,
     }
 
 
@@ -466,6 +489,76 @@ def _quick(handler: Any) -> Any:
     return run
 
 
+def _print_items(root: Any, receipt: dict[str, Any], *, dpi: int,
+                 repeats: int | None, bleed: float = 0.0) -> list[dict[str, Any]]:
+    """Each physical item of an order and the print-ready file it becomes (drop.production):
+    its size from the variation, its listing's print file, how the design fills it and
+    how well the design repeats. `problem` says why an item cannot be made."""
+    from PIL import Image
+
+    from ...drop import production
+
+    out: list[dict[str, Any]] = []
+    folder = production.order_folder(root, receipt.get("receipt_id") or 0)
+    txns = [t for t in receipt.get("transactions") or [] if isinstance(t, dict)]
+    for index, txn in enumerate(txns, start=1):
+        if txn.get("is_digital"):
+            continue
+        values = [str(v.get("formatted_value") or "") for v in txn.get("variations") or []
+                  if isinstance(v, dict)]
+        size = production.parse_size(values + [str(txn.get("title") or "")])
+        material = production.material_of(values, size)
+        quantity = txn.get("quantity") if isinstance(txn.get("quantity"), int) else 1
+        listing_id = txn.get("listing_id") if isinstance(txn.get("listing_id"), int) else None
+        item: dict[str, Any] = {
+            "index": index, "transaction_id": txn.get("transaction_id"),
+            "title": str(txn.get("title") or ""), "listing_id": listing_id,
+            "quantity": quantity, "variations": values, "material": material,
+            "size": size.to_dict() if size else None, "source": None, "seam": None,
+            "plan": None, "file": None, "made": False, "problem": None,
+        }
+        out.append(item)
+        design = production.design_file(root, listing_id) if listing_id else None
+        if size is None:
+            item["problem"] = "no_size"
+        if design is None:
+            item["problem"] = item["problem"] or ("no_print_file" if listing_id else "no_listing")
+            continue
+        try:
+            image = production.open_design(design)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            item["problem"] = item["problem"] or "unreadable"
+            continue
+        item["source"] = {"name": design.name, "rel": design.relative_to(root).as_posix(),
+                          "width": image.width, "height": image.height,
+                          "mtime": int(design.stat().st_mtime)}
+        if size is None:
+            continue
+        made = production.plan(size, image.size, dpi=dpi, repeats=repeats, bleed_in=bleed)
+        if made.mode == "pattern":
+            # A pattern whose edges do not meet shows a line where it repeats: its edges
+            # are blended (the design file itself is never changed) and re-measured.
+            across, down = production.seam_ratios(image)
+            seam: dict[str, Any] = {"across": across, "down": down, "fixed": False,
+                                    "ok": max(across, down) < production.SEAM_WARN}
+            if not seam["ok"]:
+                repaired = production.make_seamless(image)
+                a2, d2 = production.seam_ratios(repaired)
+                if max(a2, d2) < max(across, down):
+                    image = repaired
+                    seam.update(fixed=True, before={"across": across, "down": down},
+                                across=a2, down=d2, ok=max(a2, d2) < production.SEAM_WARN)
+            item["seam"] = seam
+        item.update(_image=image, _plan=made, _size=size, plan=made.to_dict())
+        item["file"] = production.file_name(index, made, material, quantity)
+        item["made"] = (folder / item["file"]).is_file()
+    return out
+
+
+def _public(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in item.items() if not k.startswith("_")} for item in items]
+
+
 class _Cache:
     """A small time-limited dict, safe between request threads."""
 
@@ -558,6 +651,21 @@ class OrdersApi:
                 images = info.get("images") or {}
                 item["thumb"] = images.get(item.get("listing_image_id")) or info.get("first")
 
+    def _add_print_files(self, rows: list[dict[str, Any]]) -> None:
+        """items[].print_file: True when the listing's print file is kept here, False when
+        it is not (the order cannot be printed yet), None for a digital item."""
+        from ...drop import printfiles
+
+        try:
+            have = printfiles.listing_ids(self.ctx.workspace_root())
+        except OSError:
+            have = set()
+        for row in rows:
+            for item in row["items"]:
+                digital = item.pop("_digital", False)
+                if not digital and isinstance(item.get("listing_id"), int):
+                    item["print_file"] = item["listing_id"] in have
+
     def _anonymise(self, rows: list[dict[str, Any]], offset: int) -> None:
         if not self.ctx.anonymise_names:
             return
@@ -601,6 +709,7 @@ class OrdersApi:
             total = payload["count"] if payload["count"] is not None else len(page_items)
         rows = [flatten(r, tab) for r in page_items]
         self._add_thumbs(client, rows)
+        self._add_print_files(rows)
         self._anonymise(rows, offset)
         pages = max(1, -(-total // per_page))
         return {
@@ -626,6 +735,255 @@ class OrdersApi:
                 return []
             raise
         return [found] if isinstance(found, dict) and found.get("receipt_id") else []
+
+    # --- print-ready files (drop.production) ------------------------------------------------
+
+    def _print_args(self, source: Any) -> tuple[int, int | None, float]:
+        from ...drop import production
+
+        try:
+            dpi = int(source.get("dpi") or production.DEFAULT_DPI)
+            raw = source.get("repeats")
+            repeats = int(raw) if raw not in (None, "", 0, "0") else None
+        except (TypeError, ValueError) as exc:
+            raise ApiError(422, "invalid", "dpi and repeats must be whole numbers",
+                           field="dpi") from exc
+        if not production.MIN_DPI <= dpi <= production.MAX_DPI:
+            raise ApiError(422, "invalid",
+                           f"dpi must be {production.MIN_DPI}-{production.MAX_DPI}", field="dpi")
+        if repeats is not None and not 1 <= repeats <= 40:
+            raise ApiError(422, "invalid", "repeats must be 1-40", field="repeats")
+        try:
+            bleed = float(source.get("bleed") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(422, "invalid", "bleed must be a number of inches",
+                           field="bleed") from exc
+        if not 0 <= bleed <= production.MAX_BLEED_IN:
+            raise ApiError(422, "invalid",
+                           f"bleed must be 0-{production.MAX_BLEED_IN:g} inches", field="bleed")
+        return dpi, repeats, bleed
+
+    def _receipt_for_print(self, receipt_id: int) -> dict[str, Any]:
+        client = self.ctx.client()
+        with client.attempts(QUICK_ATTEMPTS):
+            found = self._one_receipt(client, receipt_id)
+        if not found:
+            raise ApiError(404, "not_found", f"Your shop has no order {receipt_id}.")
+        return found[0]
+
+    def _print_answer(self, receipt_id: int, items: list[dict[str, Any]], dpi: int,
+                      receipt: dict[str, Any] | None = None) -> dict[str, Any]:
+        from ... import partner
+        from ...drop import printfiles, production
+
+        root = self.ctx.workspace_root()
+        folder = production.order_folder(root, receipt_id)
+        settings = partner.load()
+        income = _money(receipt.get("subtotal")) if receipt else None
+        cost = partner.estimate_cost(items, settings)
+        return {
+            "partner": {
+                **partner.public(settings),
+                "sent": partner.sent_record(folder),
+                "cost": cost,
+                "income": income["amount"] / income["divisor"] if income else None,
+                "currency": income["currency_code"] if income else None,
+            },
+            "receipt_id": receipt_id,
+            "dpi": dpi,
+            "folder": folder.relative_to(root).as_posix(),
+            "items": _public(items),
+            "ready": sum(1 for i in items if i["plan"]),
+            "files": [printfiles.describe(root, p) for p in printfiles.files_in(folder)],
+        }
+
+    def print_plan(self, req: Request) -> dict[str, Any]:
+        receipt_id = req.params["id"]
+        dpi, repeats, bleed = self._print_args(req.query)
+        receipt = self._receipt_for_print(receipt_id)
+        items = _print_items(self.ctx.workspace_root(), receipt, dpi=dpi, repeats=repeats, bleed=bleed)
+        return self._print_answer(receipt_id, items, dpi, receipt)
+
+    def make_print(self, req: Request) -> dict[str, Any]:
+        """Make every item's file that can be made. Local only: nothing goes to Etsy."""
+        from ...drop import production
+
+        receipt_id = req.params["id"]
+        dpi, repeats, bleed = self._print_args(req.json_object())
+        receipt = self._receipt_for_print(receipt_id)
+        root = self.ctx.workspace_root()
+        items = _print_items(root, receipt, dpi=dpi, repeats=repeats, bleed=bleed)
+        if not any(i["plan"] for i in items):
+            raise ApiError(422, "nothing_to_print", "No item of this order can be made yet.")
+        folder = production.order_folder(root, receipt_id)
+        try:
+            self._make_files(receipt, items, folder)
+        except (OSError, ValueError, MemoryError) as exc:
+            raise ApiError(500, "internal", f"Could not make the files: {exc}") from exc
+        return self._print_answer(receipt_id, items, dpi, receipt)
+
+    def _make_files(self, receipt: dict[str, Any], items: list[dict[str, Any]],
+                    folder: Any) -> int:
+        """Render and save every item that has a plan, then the invoice sheet. How many
+        files were made."""
+        from ...drop import production
+
+        made_count = 0
+        for item in items:
+            made = item.get("_plan")
+            if made is None:
+                continue
+            production.save(production.render(item["_image"], made), folder / item["file"],
+                            made.dpi)
+            item["made"] = True
+            made_count += 1
+        self._write_invoice(receipt, items, folder)
+        return made_count
+
+    def print_waiting(self, req: Request) -> dict[str, Any]:
+        """Prepare, in the background, the print files of every order waiting to ship that
+        has none yet (an order whose invoice sheet exists is done). The page asks when it
+        opens, so a new order's files are ready before the seller looks. Local only."""
+        from ...drop import production
+
+        dpi, repeats, bleed = self._print_args(req.json_object())
+        for job in self.ctx.jobs.active(lane="read"):
+            if job.kind == "print":
+                return job.summary()
+        client = self.ctx.client()
+        root = self.ctx.workspace_root()
+
+        def work(job: Any) -> dict[str, Any]:
+            receipts, _more = self._scan(client, "unshipped")
+            prepared = files = lacking = 0
+            for n, receipt in enumerate(receipts, start=1):
+                rid = receipt.get("receipt_id")
+                if not isinstance(rid, int):
+                    continue
+                folder = production.order_folder(root, rid)
+                if (folder / f"order-{rid}-invoice.pdf").is_file():
+                    continue
+                items = _print_items(root, receipt, dpi=dpi, repeats=repeats, bleed=bleed)
+                if not any(i["plan"] for i in items):
+                    lacking += 1
+                    continue
+                try:
+                    files += self._make_files(receipt, items, folder)
+                    prepared += 1
+                except (OSError, ValueError, MemoryError):
+                    log.warning("could not prepare order %s", rid, exc_info=True)
+                job.progress(n, len(receipts), label=str(rid))
+            if prepared:
+                self.ctx.notify("orders", "notify.print_ready", {"n": prepared}, tone="success",
+                                link="/siparisler")
+            if lacking:
+                self.ctx.notify("orders", "notify.print_missing", {"n": lacking}, tone="warning",
+                                link="/siparisler", replace=True)
+            return {"prepared": prepared, "files": files, "lacking": lacking}
+
+        job = self.ctx.jobs.start("print", "orders:job.print", work, params={"n": 0},
+                                  cancellable=False, lane="read")
+        return job.summary()
+
+    def _write_invoice(self, receipt: dict[str, Any], items: list[dict[str, Any]],
+                       folder: Any) -> None:
+        """order-<id>-invoice.pdf: the order's sheet with each item's picture at the bottom
+        right, as the printer is sent it (drop/invoice.py). A failure here never costs the
+        print files already made."""
+        from ...drop import invoice, printfiles
+
+        try:
+            pictures = {
+                item["index"]: invoice.picture_for(item["_image"], item["_plan"], item["_size"])
+                for item in items if item.get("_plan") is not None
+            }
+            shop = (self.ctx.status.get("shop") or {}).get("name") or ""
+            data = invoice.build(receipt, shop, pictures)
+            name = f"order-{receipt.get('receipt_id')}-invoice.pdf"
+            folder.mkdir(parents=True, exist_ok=True)
+            temporary = folder / f"{printfiles.PART_PREFIX}{name}"
+            temporary.write_bytes(data)
+            temporary.replace(folder / name)
+        except (OSError, ValueError, MemoryError):
+            log.warning("could not write the invoice of order %s", receipt.get("receipt_id"),
+                        exc_info=True)
+
+    # --- the production partner (partner.py) ---------------------------------------------
+
+    def get_partner(self, req: Request) -> dict[str, Any]:
+        from ... import partner
+
+        return partner.public()
+
+    def set_partner(self, req: Request) -> dict[str, Any]:
+        """Save the seller's partner: name, address, token, costs. {"clear": true} removes it."""
+        from ... import partner
+        from ...errors import ValidationError
+
+        body = req.json_object()
+        if body.get("clear"):
+            partner.clear()
+            return partner.public()
+        try:
+            partner.save({k: v for k, v in body.items()
+                          if k in ("name", "url", "token", "send_files", "cost_sqm", "fixed")})
+        except ValidationError as exc:
+            raise ApiError(422, "invalid", str(exc), field="url") from exc
+        return partner.public()
+
+    def send_to_partner(self, req: Request) -> dict[str, Any]:
+        """Send the order to the seller's partner, once, after the seller said so.
+
+        The files are made first when they are not yet. An order already sent is not sent
+        again unless {"force": true}.
+        """
+        from ... import partner
+        from ...drop import production
+        from ...errors import ValidationError
+
+        body = req.json_object()
+        if body.get("confirm") is not True:
+            raise ApiError(422, "confirm_required", "Sending an order needs confirm: true.")
+        settings = partner.load()
+        if not partner.configured(settings):
+            raise ApiError(409, "no_partner", "Connect your production partner first.")
+        receipt_id = req.params["id"]
+        dpi, repeats, bleed = self._print_args(body)
+        receipt = self._receipt_for_print(receipt_id)
+        root = self.ctx.workspace_root()
+        folder = production.order_folder(root, receipt_id)
+        if partner.sent_record(folder) and body.get("force") is not True:
+            raise ApiError(409, "already_sent", "This order was already sent to the partner.")
+        items = _print_items(root, receipt, dpi=dpi, repeats=repeats, bleed=bleed)
+        if not any(i["plan"] for i in items):
+            raise ApiError(422, "nothing_to_print", "No item of this order can be made yet.")
+        try:
+            if not all(i["made"] for i in items if i["plan"]):
+                self._make_files(receipt, items, folder)
+            payload = partner.build_payload(receipt, _public(items), folder, settings)
+            record = partner.send(payload, settings, folder,
+                                  transport=getattr(self.ctx, "partner_transport", None))
+        except ValidationError as exc:
+            raise ApiError(502, "partner_unreachable", str(exc)) from exc
+        except (OSError, ValueError, MemoryError) as exc:
+            raise ApiError(500, "internal", f"Could not send the order: {exc}") from exc
+        if not record["ok"]:
+            raise ApiError(502, "partner_refused",
+                           f"The partner answered {record['status']}: {record['answer']}",
+                           status=record["status"])
+        return {"sent": record, **self._print_answer(receipt_id, items, dpi, receipt)}
+
+    def open_print(self, req: Request) -> dict[str, Any]:
+        from ...drop import production
+        from .. import files
+
+        path = production.order_folder(self.ctx.workspace_root(), req.params["id"])
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            files.open_path(path)
+        except OSError as exc:
+            raise ApiError(500, "internal", f"Could not open the folder: {exc}") from exc
+        return {"ok": True, "path": str(path)}
 
     # --- GET /api/orders/summary -------------------------------------------------------------
 

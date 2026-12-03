@@ -1,3 +1,69 @@
+**0.7.0 makes wallpaper covers that sell.** In **Mockuplar**, the new **Pattern repeat**
+slider turns a room photo into a wallpaper scene: the pattern repeats across the whole wall,
+the light is adjusted to the pattern (soft and warm for dark ones, crisp for light ones), and
+one repeat is framed so buyers see how it tiles. A cover check tells you whether the wall is big
+enough and the pattern still reads in a small search thumbnail.
+
+**0.7.0 satan duvar kâğıdı kapakları yapar.** **Mockuplar**'daki yeni **Desen tekrarı**
+kaydırıcısı bir oda fotoğrafını duvar kâğıdı sahnesine çevirir: desen duvarın tamamında tekrar
+eder, ışık desene göre ayarlanır (koyularda yumuşak ve sıcak, açıklarda net) ve alıcı nasıl
+döşendiğini görsün diye bir tekrar çerçevelenir. Kapak kontrolü duvarın yeterince büyük olup
+olmadığını ve desenin küçük arama görselinde seçilip seçilmediğini söyler.
+
+**0.6.0 adds the Niche Finder.** Type a keyword and see how much it gets and how crowded it
+is: demand, competition, the price band, the trending listings, the rising ones where a
+newcomer can get in, and the tags they share. Pick listings to watch and follow their
+favourites and views over time. Etsy does not publish sales; the numbers are what Etsy shows
+on every listing.
+
+**0.6.0 Niş Bulucu'yu ekler.** Bir kelime yazın, ne kadar talep gördüğünü ve ne kadar
+kalabalık olduğunu görün: talep, rekabet, fiyat aralığı, trend ilanlar, yeni birinin
+girebileceği yükselen ilanlar ve ortak etiketler. İlanları takip listesine ekleyip favori ve
+görüntülenmelerini zamanla izleyin. Etsy satış sayısını yayınlamaz; sayılar Etsy'nin her ilanda
+gösterdiği değerlerdir.
+
+**0.5.1 fixes the competitor research error.** If the SEO page said "Search failed: Etsy
+returned an error (400)", the search is now asked again in plainer forms and works. When Etsy
+still refuses, the message now says what Etsy said.
+
+**0.5.1 rakip araştırması hatasını düzeltir.** SEO sayfası "Arama yapılamadı: Etsy bir hata
+döndürdü (400)" diyorsa, arama artık daha sade biçimlerde yeniden isteniyor ve çalışıyor. Etsy
+yine de reddederse mesaj artık Etsy'nin ne dediğini de yazıyor.
+
+**0.5.0 adds a video to every listing.** In the **Başlat** window of **Tasarım Yükle**, turn on
+**Add a video**: after each draft is made, a 12-second product video of its own photos is made
+and attached to the listing. Etsy takes one video per listing and most sellers have none. It
+is made with ffmpeg (free, install it once from ffmpeg.org); without it the option says so and
+nothing else changes.
+
+**0.5.0 her ilana video ekler.** **Tasarım Yükle**'nin **Başlat** penceresinde **Video ekle**'yi
+açın: her taslak oluştuktan sonra kendi fotoğraflarından 12 saniyelik bir ürün videosu yapılıp
+ilana eklenir. Etsy ilan başına bir video alır ve çoğu satıcıda yoktur. Video ffmpeg ile
+hazırlanır (ücretsiz, ffmpeg.org'dan bir kez kurun); kurulu değilse seçenek bunu söyler, başka
+hiçbir şey değişmez.
+
+**0.4.0 takes you from the sale to the printer.** When an order comes in, the app makes its
+**print-ready files** and an **invoice sheet** with the product's picture, in one click and
+without you opening anything: the pattern repeats exactly across the roll's width, a tile
+whose edges do not meet is made seamless, the file can run past the edges (**bleed**), and
+150 or 300 dpi is yours to choose. **Connect your own production partner** and send the order
+to it in one click. Every listing keeps its **print file**, and **İlanlar** shows which ones
+have none. Each order shows **when it must ship by**.
+
+Also: the **SEO** page's competitor research now shows the price range, favourites, shared
+title phrases and the most favourited listings, and the audit checks your **photos**.
+
+**0.4.0 satıştan baskıya kadar götürür.** Sipariş gelince uygulama, siz hiçbir şey açmadan,
+tek tıkla **baskıya hazır dosyaları** ve ürünün resmi olan bir **fatura sayfasını** hazırlar:
+desen rulonun genişliğinde tam sayıda tekrar eder, kenarları tutmayan karo dikişsiz yapılır,
+dosya kenarlardan taşabilir (**taşma payı**) ve 150 ya da 300 dpi'ı siz seçersiniz. **Kendi
+üretim ortağınızı bağlayın**, siparişi tek tıkla ona gönderin. Her ilan **baskı dosyasını**
+saklar, **İlanlar** hangilerinde olmadığını gösterir. Her sipariş **en geç ne zaman kargoya
+verilmesi gerektiğini** gösterir.
+
+Ayrıca: **SEO** sayfasındaki rakip araştırması artık fiyat aralığını, beğeniyi, ortak başlık
+ifadelerini ve en çok beğenilen ilanları gösteriyor; denetim **fotoğraflarınıza** da bakıyor.
+
 **0.3.3 makes your mockups look real.** The design now takes the mockup's own light, folds
 and fabric texture (**Gerçekçilik**), can be placed on four corners for angled frames and
 walls (**4 köşe**), and wraps around mugs (**Kavis**). Set them per mockup in **Mockuplar**;

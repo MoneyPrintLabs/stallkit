@@ -9,13 +9,158 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `stallkit video`: a 5-15 second room-tour clip for a listing, made only from its own mockup photos. Each photo
+- `stallkit video` (depth parallax): a 5-15 second room-tour clip for a listing, made only from its own mockup photos. Each photo
   plays as a slow dolly-in with depth parallax (near furniture grows and drifts faster than the wall), shots are
   crossfaded, and the clip fades in and out (1920x1280, H.264). `video make` builds a clip from photos on disk,
-  `video upload` sends one to a listing (`uploadListingVideo`; Etsy keeps one per listing), and `video listing`
+  `video upload` sends one to a listing, and `video listing`
   downloads a listing's photos by position, builds the clip and can upload it. Depth comes from Depth Anything V2
   Small (Apache-2.0), downloaded once and hash-checked; install with `pip install "stallkit[video]"`.
-- `EtsyClient.upload_listing_video()`.
+
+## [0.7.0] — 2026-11-25
+
+### Added
+- **Wallpaper scenes.** A wallpaper buyer buys how a room will look, not one motif, so a
+  cover with the design pasted whole on the wall hides what sells. The new **Desen tekrarı**
+  slider in **Mockuplar** (0 is off, the design pasted whole as before) makes the wall a
+  scene: the pattern is **repeated across the wall** (1 to 12 times, to the wall's own
+  proportions and perspective, so realism and the four corners work as usual), **lit to suit
+  it** (a dark pattern is warmed and lifted a little, a light one kept crisp; only on the
+  wall), and **one repeat is framed** with a dashed line and a small "Seamless repeat" label,
+  the way the best covers show it. It is offered for mockups of type "Ürün" (other); put the
+  four corners round the wall of a plain room photo and set the slider. **Daylight** comes
+  with it, automatically: soft warm window light on the wall from the side of the room that is
+  brighter in the photo, fading to the far side, so the pattern does not look pasted flat. Under the preview a
+  **cover check** says whether the picture works as a cover: how much of it the wall takes
+  (under 45% it asks for a bigger wall) and whether the pattern still shows at the size Etsy
+  shows a search result (`tile` in `positions.json`; `drop/wall.py`;
+  `GET /api/mockups/{name}/cover-check`).
+
+## [0.6.0] — 2026-11-11
+
+### Added
+- **Niş Bulucu (Niche Finder).** A new page: type a keyword and see how much it gets and how
+  crowded it is. Etsy does not publish sales, so the page reads what it does publish for
+  each of the 300 listings it ranks first (and the 100 newest): views, favourites and the
+  creation date. From them: demand (median views a day), competition (how many listings
+  Etsy finds, how much the three biggest shops hold, how many are new), the price band, the
+  **trending** listings (most views a day), the **rising** ones (under 120 days old and
+  already getting views: where a newcomer can get in), and the tags and title phrases they
+  share. The opportunity score is a plain formula shown with its two parts. A **watch list**
+  keeps the favourites and views of the listings you pick over time, with a small chart and
+  the change since you added them, on your computer only. Public search with the API key
+  alone; an analysis is kept for a day (`GET /api/niche`, `/api/niche/watch`).
+
+## [0.5.1] — 2026-11-10
+
+### Fixed
+- **"Arama yapılamadı: Etsy bir hata döndürdü (400)"** on the SEO page's competitor research
+  (and in the **Düzelt** window, which reads the same search). For some Etsy keys the ranked,
+  sorted search is refused with a 400. The search is now asked again without the sort, and then
+  in pages of 25, before it gives up; and when it does, the message carries Etsy's own words,
+  not only the number, so the cause can be told. The same goes for every other Etsy error shown
+  in the app.
+
+## [0.5.0] — 2026-11-02
+
+### Added
+- **A video for every listing.** The *Başlat* window of **Tasarım Yükle** has an **Add a
+  video** option (remembered): after each draft is made, a silent 12-second square video
+  of its own photos (each slowly zooming into the next) is made and attached to it. Etsy
+  takes one video per listing, 5 to 15 seconds, MP4 or MOV, up to 100 MB, and most sellers
+  have none. The video is made with ffmpeg, a free program you install once; the option is
+  greyed out with the reason when it is not found (`STALLKIT_FFMPEG` names it when it is in
+  an unusual place). A video that cannot be made or attached is a warning on the draft;
+  the draft stays (`drop/video.py`, `uploadListingVideo`, `"video": true` in
+  `POST /api/designs/start`).
+
+## [0.4.0] — 2026-10-27
+
+### Added
+- **Bleed for print files.** The *Baskı dosyası* window has a *Taşma payı* (none, 0.25 in or
+  0.5 in, remembered): the file runs that far past every edge, so a printer who trims a little
+  leaves no white line. A pattern simply continues (the trimmed size lines up exactly with the
+  file made without a bleed), a picture is enlarged to cover it. The file's name carries
+  `bleed0.5in`, its pixel size includes the bleed, and the partner is sent both the file and
+  the trimmed size (`bleed` in `GET/POST /api/orders/{id}/print`).
+
+- **Your own production partner.** In an order's *Baskı dosyası* window, **Üretim ortağı
+  bağla** takes a name, the address your partner takes orders at (its API, a Zapier or Make
+  webhook, or your own server; https, or http to this computer), an optional token, whether
+  to send the files too (up to 25 MB each, larger ones go by name) and your costs (price per
+  square metre, fixed price per order). Saved on this computer only (`partner.json`); no
+  partner is built in. **Siparişi gönder** then posts the order as JSON (buyer's address, each
+  item's size, paper and file, the invoice sheet) after a confirmation, once per order
+  (*Tekrar gönder* sends it again), and records the answer beside the files. The window
+  shows the estimated production cost against the item income and warns when the order
+  would lose money. Nothing is sent to Etsy and nothing is sent before the button is
+  pressed (`GET/POST /api/partner`, `POST /api/orders/{id}/partner`).
+- **Competitor analysis beyond the tags.** The SEO page's keyword research now also shows
+  what the ranking listings charge (price range and median, in the most common currency),
+  how many favourites the middle one has, the title phrases most of them use, and the five
+  most favourited listings with links (`market` in `GET /api/seo/research`). It reads the
+  same search the tags come from, so it costs no extra Etsy request.
+
+- **Print files.** Found on a real shop: 88 of its 99 listings had only their mockups left,
+  so an order of one of them could not be printed. Every listing now has a folder
+  for the design an order is printed from, `print-files/<listing id>/` in the products
+  folder:
+  - Every draft stallkit makes (the app's **Tasarım Yükle** and `stallkit drop auto`)
+    keeps a copy of what it was made from there: a loose design byte for byte, a product
+    folder the files in its `dosyalar` / `files` subfolder (ready photos alone are
+    mockups, so a folder without one keeps nothing). A copy that fails never fails the
+    draft. Drafts made before this keep theirs the first time **İlanlar** opens, while
+    their design is still in `2-PRODUCTS` or `archive/`.
+  - **İlanlar**: a listing without one says *baskı dosyası yok* under its title, and
+    **Filtrele** has *Baskı dosyası: Var / Yok* with counts (`GET /api/listings?print=`,
+    and `print_file` on each row; `null` for a download, which Etsy delivers itself).
+  - **The listing's page**: a row under the source design shows the print file (pixels
+    and size) or *Baskı dosyası yok*. Drop a file on it or pick one with **Dosya ekle**
+    (an image, PDF, SVG, PSD, AI, EPS or ZIP, up to 100 MB; the same file twice is kept
+    once), or open its folder to copy a larger one in. Nothing of this goes to Etsy.
+  - **Siparişler**: an order waiting to ship with an item whose listing has no print file
+    says *Baskı dosyası yok* (`print_file` on each item).
+  - **Print-ready files from an order.** **Siparişler** has a *Baskı dosyası* link on each
+    order waiting to ship. It reads every item's size from its variation ("1 Roll 23×160
+    in", "Mural 120×140 in", "SAMPLE 15×20 in", cm too) and makes its file from the
+    listing's print file into `print-files/orders/<order id>/`, as a JPEG with its dpi
+    (150 by default): a roll or sample repeats the design a whole number of times across
+    the roll's width, so rolls hang side by side without a step; a mural covers the whole
+    wall (made at a lower dpi if it would not fit in memory, and it says so). A design whose
+    opposite edges do not meet is flagged, since a line would show where it repeats.
+    The dialog offers 150 or 300 dpi (a 23×160 in roll at 300 dpi is 6900×48000 px; a mural
+    goes to a lower dpi to fit in memory and says so), keeps the pattern the same size at
+    both, and flags a design that must be enlarged more than 1.5× (it would print soft).
+    Nothing is sent to Etsy (`GET/POST /api/orders/{id}/print`, `drop/production.py`).
+    Opening it makes the files at once (one click: *Siparişi hazırla*), at the 150 or 300 dpi
+    last chosen, and **Siparişleri hazırla** in the header does the same for every order
+    waiting to ship, naming the ones that still lack a print file.
+  - **The order's invoice sheet.** Making an order's files also writes
+    `order-<id>-invoice.pdf` beside them: the sheet Etsy prints for the order (ship-to, order
+    number and date, items with their variations, totals), made from the order itself, with
+    the picture of each item sold at the bottom right, at the proportions of the size
+    ordered (a long roll shows its top). It is what the printer is sent with the print file.
+  - **Seamless patterns.** A pattern whose opposite edges do not meet (a line would show
+    where it repeats) is repaired in the order's file: the tile is shifted half its size and
+    cross-faded into itself along the edges, then measured again. The dialog says so; the
+    design file itself is never changed. A design enlarged more than 1.2× to fill its file is
+    sharpened a little, and one enlarged more than 1.5× is flagged.
+  - **Murals of a tile.** A mural size ordered from a near-square (tile) design repeats the
+    pattern at the same scale as a roll; a wide or tall picture still covers the wall.
+  - **Ready before you look.** When Siparişler opens, a background job makes the print files
+    and invoice sheet of every order waiting to ship that has none yet, and the bell says how
+    many were made and how many lack a print file on their listing
+    (`POST /api/orders/print-waiting`).
+  - **Ship-by date.** Each order still to send shows when it must ship by: orders due today
+    or tomorrow are amber, late ones red (Etsy counts a late shipment against the shop).
+  - **SEO audit: photos.** Four checks on a listing read with its images: fewer than 5
+    photos is a warning (`images.few`), fewer than 10 a note (`images.some`), photos without
+    alt text a note (`images.alt`), and a main photo under 2000 px on its short side a note
+    (`images.small`). Nothing is said about a listing read without its images.
+
+### Fixed
+- The bell and the Panel showed the raw text `orders:print_ready` / `orders:print_missing`
+  after the order print-file job ran: the two notifications now use their string keys, and a
+  test checks that every notification key in the code has Turkish and English texts.
 
 ## [0.3.3] — 2026-10-04
 
@@ -579,7 +724,12 @@ Recorded here and in the code so nobody has to re-derive them:
 - There is no idempotency key, so non-idempotent writes are never retried on a timeout
   or a 5xx — a repeat would mean a duplicate listing, or a second email to a buyer.
 
-[Unreleased]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/MoneyPrintLabs/stallkit/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/MoneyPrintLabs/stallkit/releases/tag/v0.3.1

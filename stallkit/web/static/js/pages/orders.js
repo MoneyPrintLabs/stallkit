@@ -17,10 +17,12 @@ import {
   iconButton,
   infoNote,
   menu,
+  modal,
   mount,
   pagination,
   progressBar,
   searchInput,
+  select,
   table,
   tabs,
   thumb,
@@ -300,7 +302,43 @@ export default {
       class: "o-csv",
       onClick: () => fileInput.click(),
     });
-    ctx.setHeader({ actions: [csvBtn, sendBtn] });
+    const prepareAllBtn = button({
+      label: t("print.all"),
+      icon: "layers",
+      variant: "ghost",
+      title: t("print.all_tip"),
+      class: "o-prepare-all",
+      onClick: () => prepareAll(),
+    });
+    ctx.setHeader({ actions: [prepareAllBtn, csvBtn, sendBtn] });
+
+    // Every order waiting to ship: its print files, one after another. Local only.
+    async function prepareAll() {
+      const ids = (S.waiting || []).slice();
+      if (!ids.length) {
+        ctx.toast({ tone: "warning", title: t("print.all_none") });
+        return;
+      }
+      prepareAllBtn.disabled = true;
+      let made = 0;
+      let skipped = 0;
+      for (const [i, id] of ids.entries()) {
+        prepareAllBtn.querySelector(".btn-label")?.replaceChildren(t("print.all_progress", { i: i + 1, n: ids.length }));
+        try {
+          const d = await ctx.api.post(`/api/orders/${id}/print`, { dpi: savedDpi(), bleed: savedBleed() });
+          made += d.items.filter((it) => it.made).length;
+        } catch (err) {
+          if (err.code === "nothing_to_print") skipped += 1;
+          else {
+            ctx.toast({ tone: "danger", title: ctx.api.errorText(err, t) });
+            break;
+          }
+        }
+      }
+      prepareAllBtn.disabled = false;
+      prepareAllBtn.querySelector(".btn-label")?.replaceChildren(t("print.all"));
+      ctx.toast({ tone: skipped ? "warning" : "success", title: t("print.all_done", { n: made }), message: skipped ? t("print.all_skipped", { n: skipped }) : undefined });
+    }
     const moreBtn = iconButton({
       icon: "more",
       variant: "ghost",
@@ -491,7 +529,268 @@ export default {
         { class: "o-cell" },
         h("span", { class: "o-no num" }, `#${row.receipt_id}`),
         h("span", { class: "o-sub o-date num", title: row.created ? dateTime(row.created) : null }, row.created ? `${date(row.created)} · ${time(row.created)}` : "–"),
+        shipBy(row),
+        row.status === "unshipped" ? h("button", { type: "button", class: "o-printbtn", onClick: () => openPrint(row) }, icon("layers", { size: 12 }), t("print.button")) : null,
       );
+    }
+
+    // Baskı dosyası: each item's print-ready file, made from its listing's print file
+    // (drop/production.py). Local only: nothing is sent to Etsy.
+    // Üretim ortağı bağla: the seller's own partner (a name, the address it takes orders at,
+    // an optional token and the seller's costs). Saved on this computer only.
+    async function openPartnerSetup(done) {
+      let current = {};
+      try {
+        current = await ctx.api.get("/api/partner");
+      } catch {
+        /* a blank form */
+      }
+      const field = (label, input, hint) => h("label", { class: "o-pt-field" }, h("span", null, label), input, hint ? h("small", { class: "muted" }, hint) : null);
+      const name = h("input", { type: "text", class: "input", value: current.name || "", placeholder: t("partner.f_name_ph") });
+      const url = h("input", { type: "url", class: "input", value: current.url || "", placeholder: "https://" });
+      const token = h("input", { type: "password", class: "input", placeholder: current.token_set ? t("partner.f_token_kept") : "", autocomplete: "off" });
+      const costSqm = h("input", { type: "number", min: "0", step: "0.01", class: "input", value: current.cost_sqm ?? "" });
+      const fixed = h("input", { type: "number", min: "0", step: "0.01", class: "input", value: current.fixed ?? "" });
+      const files = h("input", { type: "checkbox", checked: !!current.send_files });
+      const err = h("p", { class: "o-print-warn", hidden: true });
+      const body = h(
+        "div",
+        { class: "o-pt-form" },
+        h("p", { class: "muted" }, t("partner.intro")),
+        field(t("partner.f_name"), name),
+        field(t("partner.f_url"), url, t("partner.f_url_hint")),
+        field(t("partner.f_token"), token),
+        h("label", { class: "o-pt-check" }, files, h("span", null, t("partner.f_files"))),
+        field(t("partner.f_cost"), costSqm, t("partner.f_cost_hint")),
+        field(t("partner.f_fixed"), fixed),
+        err,
+      );
+      const buttons = [
+        { label: t("common.cancel"), variant: "ghost" },
+      ];
+      if (current.configured) {
+        buttons.push({
+          label: t("partner.remove"),
+          variant: "ghost",
+          onClick: async ({ close }) => {
+            await ctx.api.post("/api/partner", { clear: true }).catch(() => {});
+            close();
+            if (done) done();
+          },
+        });
+      }
+      buttons.push({
+        label: t("partner.save"),
+        variant: "primary",
+        onClick: async ({ close }) => {
+          err.hidden = true;
+          const payload = { name: name.value, url: url.value, send_files: files.checked, cost_sqm: costSqm.value, fixed: fixed.value };
+          if (token.value) payload.token = token.value;
+          try {
+            await ctx.api.post("/api/partner", payload);
+            close();
+            if (done) done();
+          } catch (e) {
+            err.hidden = false;
+            err.textContent = ctx.api.errorText(e, t);
+          }
+        },
+      });
+      modal({ title: t("partner.setup_title"), body, width: 520, actions: buttons });
+    }
+
+    const PRINT_DPI_KEY = "stallkit.orders.print_dpi";
+    function savedDpi() {
+      try {
+        const v = Number(localStorage.getItem(PRINT_DPI_KEY));
+        return v === 300 ? 300 : 150;
+      } catch {
+        return 150;
+      }
+    }
+    const PRINT_BLEED_KEY = "stallkit.orders.print_bleed";
+    function savedBleed() {
+      try {
+        const v = Number(localStorage.getItem(PRINT_BLEED_KEY));
+        return [0.25, 0.5].includes(v) ? v : 0;
+      } catch {
+        return 0;
+      }
+    }
+    function saveBleed(v) {
+      try {
+        localStorage.setItem(PRINT_BLEED_KEY, String(v));
+      } catch {
+        /* the choice is only remembered */
+      }
+    }
+    function saveDpi(v) {
+      try {
+        localStorage.setItem(PRINT_DPI_KEY, String(v));
+      } catch {
+        /* the choice is only remembered */
+      }
+    }
+
+    async function openPrint(row) {
+      const body = h("div", { class: "o-print" }, h("p", { class: "muted" }, t("print.loading")));
+      const makeBtn = button({ label: t("print.make"), icon: "layers", variant: "primary", disabled: true, onClick: () => make() });
+      const folderBtn = button({
+        label: t("print.folder"),
+        icon: "folder-open",
+        variant: "ghost",
+        onClick: () => ctx.api.post(`/api/orders/${row.receipt_id}/print/open`).catch((err) => ctx.toast({ tone: "danger", title: ctx.api.errorText(err, t) })),
+      });
+      modal({ title: t("print.title", { id: row.receipt_id }), subtitle: t("print.sub"), body, width: 560, actions: [folderBtn, makeBtn] });
+      let dpi = savedDpi();
+      let bleed = savedBleed();
+      const bleedSel = select({
+        value: String(bleed),
+        options: [{ value: "0", label: t("print.bleed_none") }, { value: "0.25", label: "0.25 in" }, { value: "0.5", label: "0.5 in" }],
+        onChange: (v) => {
+          bleed = Number(v);
+          saveBleed(bleed);
+          load();
+        },
+      });
+      const dpiSel = select({
+        value: String(dpi),
+        options: [{ value: "150", label: "150 dpi" }, { value: "300", label: "300 dpi" }],
+        onChange: (v) => {
+          dpi = Number(v);
+          saveDpi(dpi);
+          load();
+        },
+      });
+      function show(d) {
+        const lines = d.items.map((it) => {
+          const bits = [];
+          if (it.plan) {
+            bits.push(t("print.px", { w: it.plan.file_width_px, h: it.plan.file_height_px, dpi: it.plan.dpi }));
+            if (it.plan.bleed_px) bits.push(t("print.bleed_in", { n: it.plan.bleed_in }));
+            bits.push(it.plan.mode === "pattern" ? t("print.repeats", { n: it.plan.repeats }) : t("print.cover"));
+            if (it.plan.lowered) bits.push(t("print.lowered", { dpi: it.plan.dpi }));
+          }
+          const seamBad = it.seam && !it.seam.ok;
+          const soft = it.plan && it.plan.soft;
+          const fixed = it.seam && it.seam.fixed && it.seam.ok;
+          const warn = it.problem
+            ? t(`print.problem.${it.problem}`)
+            : seamBad
+              ? t("print.seam", { a: it.seam.across, b: it.seam.down })
+              : soft
+                ? t("print.soft", { x: it.plan.upscale })
+                : "";
+          const note = !warn && fixed ? t("print.seam_fixed") : "";
+          return h(
+            "div",
+            { class: cx("o-print-item", (it.problem || seamBad || soft) && "is-warn") },
+            h("strong", null, `${it.quantity}× ${it.size ? it.size.label : it.title}`, it.material ? ` · ${it.material}` : ""),
+            h("span", { class: "muted" }, bits.join(" · ") || "–"),
+            warn ? h("span", { class: "o-print-warn" }, icon("alert", { size: 12 }), warn) : null,
+            note ? h("span", { class: "o-print-done" }, icon("check", { size: 12 }), note) : null,
+            it.made ? h("span", { class: "o-print-done" }, icon("check", { size: 12 }), it.file) : null,
+          );
+        });
+        const sheet = (d.files || []).find((f) => /-invoice\.pdf$/i.test(f.name));
+        mount(
+          body,
+          h("div", { class: "o-print-dpi" }, h("span", { class: "muted" }, t("print.quality")), dpiSel),
+          h("div", { class: "o-print-dpi", title: t("print.bleed_tip") }, h("span", { class: "muted" }, t("print.bleed")), bleedSel),
+          lines.length ? lines : h("p", { class: "muted" }, t("print.none")),
+          sheet ? h("div", { class: "o-print-item" }, h("strong", null, t("print.invoice")), h("span", { class: "o-print-done" }, icon("check", { size: 12 }), sheet.name)) : null,
+          partnerBlock(d),
+        );
+        makeBtn.disabled = !d.ready;
+      }
+
+      // The seller's own production partner: nothing is sent until the button is pressed.
+      function partnerBlock(d) {
+        const pt = d.partner || {};
+        if (!pt.configured) {
+          return h("div", { class: "o-print-item" }, h("strong", null, t("partner.title")), h("span", { class: "muted" }, t("partner.none")), button({ label: t("partner.connect"), icon: "link", variant: "secondary", size: "sm", onClick: () => openPartnerSetup(() => load()) }));
+        }
+        const cost = pt.cost;
+        const loss = cost && pt.income !== null && pt.income !== undefined && cost.total >= pt.income;
+        const money2 = (v) => `${pt.currency || ""} ${Number(v).toFixed(2)}`.trim();
+        const sent = pt.sent && pt.sent.ok ? pt.sent : null;
+        const send = button({
+          label: sent ? t("partner.resend") : t("partner.send", { name: pt.name || t("partner.title") }),
+          icon: "send",
+          variant: sent ? "ghost" : "primary",
+          size: "sm",
+          disabled: !d.ready,
+          onClick: () => confirmSend(d, !!sent),
+        });
+        return h(
+          "div",
+          { class: cx("o-print-item", loss && "is-warn") },
+          h("strong", null, pt.name || t("partner.title")),
+          cost ? h("span", { class: "muted" }, t("partner.cost", { cost: money2(cost.total), sqm: cost.sqm }), pt.income !== null && pt.income !== undefined ? ` · ${t("partner.income", { income: money2(pt.income) })}` : "") : null,
+          loss ? h("span", { class: "o-print-warn" }, icon("alert", { size: 12 }), t("partner.loss")) : null,
+          sent ? h("span", { class: "o-print-done" }, icon("check", { size: 12 }), t("partner.sent", { time: dateTime(sent.at) })) : null,
+          h("div", { class: "o-print-actions" }, send, button({ label: t("partner.settings"), variant: "ghost", size: "sm", onClick: () => openPartnerSetup(() => load()) })),
+        );
+      }
+
+      function confirmSend(d, again) {
+        const name = (d.partner && d.partner.name) || t("partner.title");
+        const dlg = modal({
+          title: t("partner.confirm_title", { name }),
+          body: h("p", null, t("partner.confirm_body", { name, id: row.receipt_id })),
+          actions: [
+            { label: t("common.cancel"), variant: "ghost" },
+            {
+              label: t("partner.send_now"),
+              variant: "primary",
+              icon: "send",
+              onClick: async ({ close }) => {
+                close();
+                try {
+                  const res = await ctx.api.post(`/api/orders/${row.receipt_id}/partner`, { confirm: true, force: again || undefined, dpi, bleed });
+                  show(res);
+                  ctx.toast({ tone: "success", title: t("partner.done", { name }) });
+                } catch (err) {
+                  ctx.toast({ tone: "danger", title: ctx.api.errorText(err, t) });
+                }
+              },
+            },
+          ],
+        });
+        return dlg;
+      }
+      async function make() {
+        makeBtn.disabled = true;
+        try {
+          const d = await ctx.api.post(`/api/orders/${row.receipt_id}/print`, { dpi, bleed });
+          show(d);
+          ctx.toast({ tone: "success", title: t("print.done", { n: d.items.filter((i) => i.made).length }) });
+        } catch (err) {
+          makeBtn.disabled = false;
+          ctx.toast({ tone: "danger", title: ctx.api.errorText(err, t) });
+        }
+      }
+      async function load() {
+        try {
+          const plan = await ctx.api.get(`/api/orders/${row.receipt_id}/print`, { dpi, bleed }, { signal: ctx.signal });
+          show(plan);
+          // "Siparişi hazırla" is one click: whatever can be made is made now.
+          if (plan.ready && plan.items.some((i) => i.plan && !i.made)) await make();
+        } catch (err) {
+          mount(body, h("p", { class: "o-print-warn" }, ctx.api.errorText(err, t)));
+        }
+      }
+      await load();
+    }
+
+    // The ship-by date of an order still to send: late and due-today orders stand out,
+    // since Etsy counts a late shipment against the shop.
+    function shipBy(row) {
+      if (row.status !== "unshipped" || !row.ship_by) return null;
+      const days = Math.floor((row.ship_by * 1000 - Date.now()) / 86400000);
+      const tone = days < 0 ? "late" : days <= 1 ? "soon" : "ok";
+      const text = days < 0 ? t("ship.late", { n: -days }) : days === 0 ? t("ship.today") : days === 1 ? t("ship.tomorrow") : t("ship.by", { date: date(row.ship_by) });
+      return h("span", { class: cx("o-shipby", `is-${tone}`), title: t("ship.title", { date: date(row.ship_by) }) }, icon("clock", { size: 11 }), text);
     }
 
     function renderBuyer(row) {
@@ -512,6 +811,13 @@ export default {
       const parts = [kind, ...first.variations.map((v) => v.value || v.name)].filter(Boolean);
       if (first.quantity > 1) parts.push(t("qty", { n: first.quantity }));
       const more = row.items.length - 1;
+      // An order still to make whose listing has no print file kept (drop/printfiles):
+      // it cannot be printed until the design is added on the listing's page.
+      const unprintable = row.status === "unshipped" ? row.items.filter((it) => it.print_file === false).length : 0;
+      // A mark on the picture, so the size and colour beside it stay readable.
+      const noPrint = unprintable
+        ? h("span", { class: "o-noprint", role: "img", "aria-label": t("print.missing"), title: t("print.missing_tip", { n: unprintable }) }, icon("alert", { size: 11, strokeWidth: 2.4 }))
+        : null;
       const sub =
         parts.length || more > 0
           ? h(
@@ -525,7 +831,7 @@ export default {
       return h(
         "div",
         { class: "o-product", title: titles },
-        thumb({ src: first.thumb, size: 36, icon: "box", alt: "" }),
+        h("span", { class: "o-thumb-wrap" }, thumb({ src: first.thumb, size: 36, icon: "box", alt: "" }), noPrint),
         h(
           "div",
           { class: "o-cell" },
@@ -1028,6 +1334,11 @@ export default {
           return;
         }
         if (data.tab === "unshipped" && !data.q && Array.isArray(data.ids)) S.waiting = data.ids;
+        // New orders get their print files before the seller looks (a background job).
+        if (S.waiting && !S.autoPrint) {
+          S.autoPrint = true;
+          ctx.api.post("/api/orders/print-waiting", { dpi: savedDpi(), bleed: savedBleed() }).catch(() => {});
+        }
         for (const row of data.rows) remember(row);
         // The carriers and numbers saved last time, before the first rows show (asked
         // after the list, so the server checks them against the waiting list it read).

@@ -28,6 +28,7 @@ from typing import Any
 from . import vocab
 from .client import EtsyClient
 from .config import MAX_TAG_LEN, MAX_TAGS, MAX_TITLE_LEN
+from .errors import EtsyApiError
 
 # Etsy truncates titles in search results and on mobile cards around here, so the
 # keyword a buyer scans for should land inside this window.
@@ -45,6 +46,9 @@ STOPWORDS = {
 _WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?|\d+", re.UNICODE)
 
 SEVERITY_WEIGHT = {"error": 25, "warn": 10, "info": 3}
+# Photos: fewer than PHOTOS_MIN is a warning, fewer than PHOTOS_GOOD a note; the main
+# photo should be at least MAIN_PHOTO_MIN_EDGE px on its short side.
+PHOTOS_MIN, PHOTOS_GOOD, MAIN_PHOTO_MIN_EDGE = 5, 10, 2000
 
 
 @dataclass
@@ -257,6 +261,34 @@ def audit_listing(listing: dict[str, Any], shop: ShopAudit | None = None) -> Aud
     # --- everything else --------------------------------------------------------
     if not materials:
         add(Issue("materials.missing", "info", "no materials set — a free, indexed attribute"))
+    # --- photos (only when the listing was read with its images) ------------------
+    images = listing.get("images") if isinstance(listing.get("images"), list) else None
+    if images is not None:
+        shown = [i for i in images if isinstance(i, dict)]
+        if len(shown) < PHOTOS_MIN:
+            add(Issue("images.few", "warn",
+                      f"only {len(shown)} photo{'s' if len(shown) != 1 else ''}: buyers decide on "
+                      f"photos, and listings with {PHOTOS_GOOD} or more convert better",
+                      {"n": len(shown), "good": PHOTOS_GOOD}))
+        elif len(shown) < PHOTOS_GOOD:
+            add(Issue("images.some", "info",
+                      f"{len(shown)} photos; {PHOTOS_GOOD} or more (the room, the close-up, the "
+                      "sizes) sell better",
+                      {"n": len(shown), "good": PHOTOS_GOOD}))
+        no_alt = [i for i in shown if not str(i.get("alt_text") or "").strip()]
+        if shown and no_alt:
+            add(Issue("images.alt", "info",
+                      f"{len(no_alt)} of {len(shown)} photos have no alt text, which search "
+                      "and screen readers read",
+                      {"n": len(no_alt), "total": len(shown)}))
+        first = shown[0] if shown else {}
+        edge = min(first.get("full_width") or 0, first.get("full_height") or 0)
+        if edge and edge < MAIN_PHOTO_MIN_EDGE:
+            add(Issue("images.small", "info",
+                      f"the main photo is {first.get('full_width')}×{first.get('full_height')} px; "
+                      f"Etsy recommends at least {MAIN_PHOTO_MIN_EDGE} px on the short side so it "
+                      "zooms and shows sharp",
+                      {"edge": edge, "min": MAIN_PHOTO_MIN_EDGE}))
     if listing.get("should_auto_renew") is False:
         add(Issue("renew.off", "info", "auto-renew is off; the listing will expire in 4 months"))
     if listing.get("state") == "expired":
@@ -674,6 +706,33 @@ def _top_phrases(counter: Counter[str], sampled: int) -> list[tuple[str, int]]:
     return sorted(singles + longer, key=_by_count)
 
 
+def _search(client: EtsyClient, keyword: str, sample: int, sort_on: str,
+            filters: dict[str, Any]) -> list[dict[str, Any]]:
+    """The marketplace search, asked the plain way when Etsy refuses the usual one.
+
+    Some keys get a 400 for the ranked, sorted request (`sort_on`, `sort_order`, 100 a
+    page). It is then asked again without the sort, and then in pages of 25: the sample
+    is a little less exact, but the research works. Any other error, and a 400 that every
+    form gets, is raised as it came.
+    """
+    forms: list[dict[str, Any]] = [
+        {"sort_on": sort_on, "sort_order": "desc"},
+        {},
+        {"page_size": 25},
+    ]
+    refused: EtsyApiError | None = None
+    for form in forms:
+        try:
+            return list(client.search_active_listings(
+                keywords=keyword, max_items=sample, **form, **filters))
+        except EtsyApiError as exc:
+            if exc.status != 400:
+                raise
+            refused = exc
+    assert refused is not None
+    raise refused
+
+
 def research(
     client: EtsyClient,
     keyword: str,
@@ -687,11 +746,7 @@ def research(
     Tags and phrases are counted per listing and ordered by count, then alphabetically,
     so the same sample always gives the same report.
     """
-    listings = list(
-        client.search_active_listings(
-            keywords=keyword, max_items=sample, sort_on=sort_on, sort_order="desc", **filters
-        )
-    )
+    listings = _search(client, keyword, sample, sort_on, filters)
 
     tag_counter: Counter[str] = Counter()
     phrase_counter: Counter[str] = Counter()

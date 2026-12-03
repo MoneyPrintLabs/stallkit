@@ -625,23 +625,31 @@ class EtsyClient:
             files={**files, **{k: (None, v) for k, v in data.items()}},
         )
 
-    def upload_listing_video(self, listing_id: int, video: Path, *, name: str | None = None) -> dict[str, Any]:
-        """uploadListingVideo (listings_w): POST /shops/{shop_id}/listings/{listing_id}/videos,
-        multipart/form-data with `video` (binary) and `name`. Etsy keeps one video per
-        listing: a new upload replaces the old one. Etsy takes 5-15 second clips up to
-        100 MB; the answer is a ListingVideo (video_id, height, width, video_state)."""
-        if video.suffix.lower() not in (".mp4", ".mov"):
-            raise ValidationError(f"{video.name}: Etsy listing videos must be .mp4 or .mov")
-        size = video.stat().st_size
-        if size > 100 * 1024 * 1024:
-            raise ValidationError(f"{video.name}: {size // (1024 * 1024)} MB is over Etsy's 100 MB video limit")
-        mime = "video/mp4" if video.suffix.lower() == ".mp4" else "video/quicktime"
-        with video.open("rb") as handle:
-            body = handle.read()
+    def upload_listing_video(self, listing_id: int, path: Path, *, name: str | None = None
+                             ) -> dict[str, Any]:
+        """uploadListingVideo (listings_w): attach the listing's one video.
+
+        POST /shops/{shop_id}/listings/{listing_id}/videos, multipart/form-data with
+        `video` (the file) and `name`. Etsy takes MP4 or MOV of 5 to 15 seconds and up to
+        100 MB; a listing holds one. Checked before it is read, like an image.
+        """
+        if path.suffix.lower() not in (".mp4", ".mov"):
+            raise ValidationError(f"{path.name}: Etsy accepts MP4 or MOV listing videos")
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise ValidationError(f"{path.name}: cannot be read ({exc})") from exc
+        if size == 0 or size > MAX_VIDEO_BYTES:
+            raise ValidationError(f"{path.name}: a listing video is up to "
+                                  f"{MAX_VIDEO_BYTES // 1024 // 1024} MB")
+        filename = (name or path.name).strip() or path.name
+        with path.open("rb") as handle:
+            data = handle.read()
         return self.request(
             "POST",
             f"/shops/{self.shop_id()}/listings/{listing_id}/videos",
-            files={"video": (video.name, body, mime), "name": (None, (name or video.name)[:250])},
+            files={"video": (filename, data, _file_mime(path)),
+                   "name": (None, filename)},
         )
 
     def upload_listing_file(
@@ -776,13 +784,14 @@ class EtsyClient:
         ))
 
     def search_active_listings(
-        self, *, keywords: str, max_items: int = 100, **filters: Any
+        self, *, keywords: str, max_items: int = 100, page_size: int = MAX_PAGE_LIMIT,
+        **filters: Any
     ) -> Iterator[dict[str, Any]]:
         """Public marketplace search. Needs the API key but no OAuth token."""
         params = {"keywords": keywords, **filters}
         for listing in self.paginate(
             "/listings/active", params=params, max_items=max_items, authed=False,
-            max_offset=MAX_SEARCH_OFFSET,
+            page_size=page_size, max_offset=MAX_SEARCH_OFFSET,
         ):
             yield unescape_listing(listing)
 
@@ -834,6 +843,7 @@ _MIME = {
 # The same fact as a suffix set, for callers deciding about a file before a listing
 # exists. `drop.workspace.IMAGE_SUFFIXES` is the wider *input* set and is not this.
 UPLOADABLE_SUFFIXES = frozenset(_MIME)
+MAX_VIDEO_BYTES = 100 * 1024 * 1024
 
 # Etsy refuses a listing image over 20MB.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024

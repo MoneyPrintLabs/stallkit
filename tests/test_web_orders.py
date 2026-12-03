@@ -682,3 +682,258 @@ def test_shipped_this_month_says_when_it_stopped_counting(web, monkeypatch):
     setup_orders(web, [make_receipt(n, shipped=True) for n in range(1, 5)])
     data = web.client.get("/api/orders/summary").json()
     assert data["shipped_month"] == 2 and data["shipped_month_partial"] is True
+
+
+def test_each_item_says_whether_its_print_file_is_kept(web):
+    receipts = [make_receipt(1), make_receipt(2), make_receipt(3)]
+    receipts[2]["transactions"][0]["is_digital"] = True
+    setup_orders(web, receipts)
+    root = web.ctx.workspace().root
+    kept = root / "print-files" / "1000001"
+    kept.mkdir(parents=True)
+    (kept / "poster.pdf").write_bytes(b"%PDF-1.4 example")
+    rows = web.client.get("/api/orders", params={"tab": "all"}).json()["rows"]
+    by_receipt = {r["receipt_id"]: r["items"][0]["print_file"] for r in rows}
+    assert by_receipt == {3000001: True, 3000002: False, 3000003: None}
+    assert all("_digital" not in r["items"][0] for r in rows)
+
+
+# --- print-ready files ---------------------------------------------------------------------
+
+
+def _tile(root, listing_id, size=(120, 120)):
+    from PIL import Image
+    folder = root / "print-files" / str(listing_id)
+    folder.mkdir(parents=True)
+    Image.new("RGB", size, (200, 120, 40)).save(folder / "tile.png")
+
+
+def _order_with(web, variations, **txn):
+    receipt = make_receipt(1)
+    receipt["transactions"][0]["variations"] = [
+        {"formatted_name": "Size", "formatted_value": v} for v in variations]
+    receipt["transactions"][0].update(txn)
+    fake, _store = setup_orders(web, [receipt])
+    fake.add("GET", f"{RECEIPTS}/{receipt['receipt_id']}", receipt)
+    return receipt["receipt_id"]
+
+
+def test_print_plan_and_make_a_roll(web):
+    from PIL import Image
+    rid = _order_with(web, ["1 Roll 23×40 in", "Traditional"], quantity=3)
+    root = web.ctx.workspace().root
+    _tile(root, 1000001)
+    plan = web.client.get(f"/api/orders/{rid}/print", params={"dpi": 50}).json()
+    [item] = plan["items"]
+    assert item["size"]["kind"] == "roll" and item["plan"]["width_px"] == 1150
+    assert item["plan"]["height_px"] == 2000 and item["plan"]["repeats"] == 29
+    assert item["file"] == "1-roll-23x40in-traditional-x3.jpg" and item["made"] is False
+    made = web.client.post(f"/api/orders/{rid}/print", json={"dpi": 50}).json()
+    assert made["items"][0]["made"] is True
+    out = root / "print-files" / "orders" / str(rid) / item["file"]
+    with Image.open(out) as image:
+        assert image.size == (1150, 2000)
+    assert [f["name"] for f in made["files"]] == [item["file"], f"order-{rid}-invoice.pdf"]
+    invoice = (root / "print-files" / "orders" / str(rid) / f"order-{rid}-invoice.pdf").read_bytes()
+    assert invoice.startswith(b"%PDF-1.4") and invoice.rstrip().endswith(b"%%EOF")
+    assert b"/DCTDecode" in invoice  # the product's picture is on the sheet
+
+
+def test_print_says_why_an_item_cannot_be_made(web):
+    rid = _order_with(web, ["Traditional"])
+    plan = web.client.get(f"/api/orders/{rid}/print").json()
+    assert plan["items"][0]["problem"] == "no_size" and plan["ready"] == 0
+    resp = web.client.post(f"/api/orders/{rid}/print", json={})
+    assert resp.status_code == 422 and resp.json()["error"]["code"] == "nothing_to_print"
+    rid2 = _order_with(web, ["Mural 30×30 in"])
+    assert web.client.get(f"/api/orders/{rid2}/print").json()["items"][0]["problem"] == "no_print_file"
+    assert web.client.get(f"/api/orders/{rid2}/print", params={"dpi": 5}).status_code == 422
+
+
+def test_parse_size_and_plan():
+    from stallkit.drop import production as pr
+    assert pr.parse_size(["Mural 120x140 in"]).kind == "mural"
+    assert pr.parse_size(["SAMPLE 15×20 in"]).kind == "sample"
+    size = pr.parse_size(["60 x 90 cm"])
+    assert round(size.width_in, 1) == 23.6 and size.kind == "panel"
+    assert pr.parse_size(["Traditional"]) is None
+    big = pr.plan(pr.parse_size(["Mural 120×140 in"]), (1600, 1000))
+    assert big.mode == "cover" and big.lowered and big.width_px * big.height_px <= pr.MAX_PIXELS * 1.01
+
+
+def test_a_roll_keeps_300_dpi_and_a_small_design_is_flagged_soft():
+    from stallkit.drop import production as pr
+    roll = pr.plan(pr.parse_size(["1 Roll 23×160 in"]), (1254, 1254), dpi=300)
+    assert (roll.width_px, roll.height_px, roll.dpi, roll.lowered) == (6900, 48000, 300, False)
+    assert roll.to_dict()["soft"] is True
+    sharp = pr.plan(pr.parse_size(["1 Roll 23×160 in"]), (2300, 2300), dpi=300, repeats=3)
+    assert sharp.to_dict()["soft"] is False
+    mural = pr.plan(pr.parse_size(["Mural 120×140 in"]), (5000, 3000), dpi=300)
+    assert mural.mode == "cover" and mural.lowered and mural.dpi < 100
+    repeated = pr.plan(pr.parse_size(["Mural 120×140 in"]), (4000, 4000), dpi=150)
+    assert repeated.mode == "pattern" and repeated.repeats >= 1
+
+
+def test_the_invoice_sheet_holds_the_order_and_survives_odd_characters():
+    import zlib
+
+    from PIL import Image
+
+    from stallkit.drop import invoice
+    receipt = {"receipt_id": 42, "name": "Şule Öztürk (Ünal)", "first_line": "1 Main St",
+               "city": "Izmir", "country_iso": "TR", "is_paid": True,
+               "transactions": [{"title": "Leopard Jungle Wallpaper " * 6, "quantity": 2,
+                                 "price": {"amount": 1600, "divisor": 100, "currency_code": "USD"},
+                                 "variations": [{"formatted_name": "Size", "formatted_value": "SAMPLE 15x20"}]}],
+               "grandtotal": {"amount": 3200, "divisor": 100, "currency_code": "USD"}}
+    pdf = invoice.build(receipt, "ExampleShop", {1: Image.new("RGB", (30, 40), "white")})
+    body = pdf.split(b"/Filter /FlateDecode", 1)[1].split(b"stream\n", 1)[1]
+    page = zlib.decompress(body.split(b"\nendstream", 1)[0])
+    assert "Sule Öztürk".encode("cp1252") in page and b"#42" in page and b"2 x US$16.00" in page
+    assert b"US$32.00" in page and b"/Im1 Do" in page
+    assert invoice.money({"amount": 5, "divisor": 100, "currency_code": "TRY"}) == "TRY 0.05"
+
+
+def test_a_tile_whose_edges_do_not_meet_is_made_seamless():
+    import random
+
+    from PIL import Image
+
+    from stallkit.drop import production as pr
+    random.seed(3)
+    tile = Image.new("RGB", (240, 240))
+    tile.putdata([(int(255 * (i % 240) / 240), 90 + random.randrange(40), 60) for i in range(240 * 240)])
+    before = max(pr.seam_ratios(tile))
+    after = max(pr.seam_ratios(pr.make_seamless(tile)))
+    assert before > pr.SEAM_WARN and after < pr.SEAM_WARN and after < before
+    assert pr.make_seamless(tile).size == tile.size
+
+
+def test_an_order_with_a_broken_tile_is_repaired_and_says_so(web):
+    from PIL import Image
+    rid = _order_with(web, ["1 Roll 23×40 in", "Traditional"])
+    root = web.ctx.workspace().root
+    folder = root / "print-files" / "1000001"
+    folder.mkdir(parents=True)
+    tile = Image.new("RGB", (200, 200))
+    tile.putdata([(int(255 * (i % 200) / 200), 100, 80) for i in range(200 * 200)])
+    tile.save(folder / "tile.png")
+    seam = web.client.get(f"/api/orders/{rid}/print", params={"dpi": 50}).json()["items"][0]["seam"]
+    assert seam["fixed"] is True and seam["ok"] is True and seam["before"]["across"] > seam["across"]
+
+
+def test_waiting_orders_are_prepared_in_the_background_once(web):
+    rid = _order_with(web, ["1 Roll 23×40 in", "Traditional"])
+    root = web.ctx.workspace().root
+    _tile(root, 1000001)
+    job = web.client.post("/api/orders/print-waiting", json={"dpi": 50}).json()
+    final = wait_for_job(web, job["id"], timeout=30)
+    assert final["status"] == "done" and final["result"]["prepared"] == 1
+    assert (root / "print-files" / "orders" / str(rid) / f"order-{rid}-invoice.pdf").is_file()
+    again = wait_for_job(web, web.client.post("/api/orders/print-waiting", json={"dpi": 50}).json()["id"],
+                         timeout=30)
+    assert again["result"]["prepared"] == 0  # an order that has its sheet is done
+
+
+# --- the production partner ------------------------------------------------------------------
+
+
+def _partner_order(web):
+    rid = _order_with(web, ["1 Roll 23×40 in", "Traditional"])
+    _tile(web.ctx.workspace().root, 1000001)
+    return rid
+
+
+def test_the_partner_settings_hide_the_token_and_refuse_a_plain_http_address(web):
+    assert web.client.get("/api/partner").json()["configured"] is False
+    bad = web.client.post("/api/partner", json={"url": "http://partner.example.com/orders"})
+    assert bad.status_code == 422
+    saved = web.client.post("/api/partner", json={
+        "name": "Print Co", "url": "https://partner.example.com/orders", "token": "SECRET123",
+        "cost_sqm": 12.5, "fixed": 3}).json()
+    assert saved["configured"] and saved["token_set"] and "SECRET123" not in str(saved)
+    kept = web.client.post("/api/partner", json={"name": "Print Co 2"}).json()
+    assert kept["name"] == "Print Co 2" and kept["token_set"] is True  # the token stays
+    assert web.client.post("/api/partner", json={"clear": True}).json()["configured"] is False
+
+
+def test_an_order_is_sent_to_the_partner_once_and_only_when_asked(web):
+    import httpx
+
+    rid = _partner_order(web)
+    seen = []
+
+    def partner(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        seen.append((request.headers.get("authorization"), _json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True})
+
+    web.ctx.partner_transport = httpx.MockTransport(partner)
+    no = web.client.post(f"/api/orders/{rid}/partner", json={"confirm": True})
+    assert no.status_code == 409 and no.json()["error"]["code"] == "no_partner"
+    web.client.post("/api/partner", json={"name": "Print Co", "url": "https://partner.example.com/o",
+                                          "token": "T0K", "cost_sqm": 10, "fixed": 2})
+    unasked = web.client.post(f"/api/orders/{rid}/partner", json={})
+    assert unasked.status_code == 422 and seen == []
+    done = web.client.post(f"/api/orders/{rid}/partner", json={"confirm": True, "dpi": 50}).json()
+    assert done["sent"]["ok"] is True and done["partner"]["sent"]["status"] == 200
+    [(auth, payload)] = seen
+    assert auth == "Bearer T0K" and payload["order_id"] == rid
+    assert payload["recipient"]["country"] == "US" and payload["recipient"]["name"]
+    [item] = payload["items"]
+    assert item["size"]["kind"] == "roll" and item["file"]["width_px"] == 1150
+    assert "base64" not in item["file"]  # files stay on this computer unless turned on
+    # 23x40 in = 0.5937 sq m, x 10 + 2 fixed
+    assert done["partner"]["cost"]["total"] == 7.94
+    again = web.client.post(f"/api/orders/{rid}/partner", json={"confirm": True})
+    assert again.status_code == 409 and again.json()["error"]["code"] == "already_sent"
+    assert len(seen) == 1
+
+
+def test_a_partner_that_refuses_is_reported_and_not_recorded(web):
+    import httpx
+
+    rid = _partner_order(web)
+    web.ctx.partner_transport = httpx.MockTransport(lambda r: httpx.Response(401, text="bad token"))
+    web.client.post("/api/partner", json={"url": "https://partner.example.com/o", "send_files": True})
+    resp = web.client.post(f"/api/orders/{rid}/partner", json={"confirm": True, "dpi": 50})
+    assert resp.status_code == 502 and resp.json()["error"]["code"] == "partner_refused"
+    plan = web.client.get(f"/api/orders/{rid}/print", params={"dpi": 50}).json()
+    assert plan["partner"]["sent"] is None  # it can be sent again
+
+
+def test_a_bleed_extends_the_file_and_the_pattern_runs_on_past_the_trim():
+    from PIL import Image
+
+    from stallkit.drop import production as pr
+    tile = Image.new("RGB", (100, 100))
+    tile.putdata([((i % 100) * 2, (i // 100) * 2, 90) for i in range(100 * 100)])
+    size = pr.parse_size(["1 Roll 23\u00d720 in"])
+    plain = pr.plan(size, tile.size, dpi=50)
+    bled = pr.plan(size, tile.size, dpi=50, bleed_in=0.5)
+    assert (plain.file_width_px, plain.file_height_px) == (1150, 1000)
+    assert (bled.bleed_px, bled.file_width_px, bled.file_height_px) == (25, 1200, 1050)
+    assert (bled.width_px, bled.height_px) == (1150, 1000)  # the trimmed size is unchanged
+    out_plain, out_bled = pr.render(tile, plain), pr.render(tile, bled)
+    assert out_bled.size == (1200, 1050)
+    # The pattern is the same, only shifted by the bleed: the trim box matches the plain file.
+    box = out_bled.crop((25, 25, 25 + 1150, 25 + 1000))
+    assert list(box.crop((0, 0, 40, 40)).getdata()) == list(out_plain.crop((0, 0, 40, 40)).getdata())
+    assert "bleed0.5in" in pr.file_name(1, bled, "Traditional", 1)
+    assert pr.plan(size, tile.size, bleed_in=9).bleed_px == round(pr.MAX_BLEED_IN * 150)
+
+
+def test_the_bleed_goes_through_the_api_and_the_partner(web):
+    from PIL import Image
+    rid = _order_with(web, ["1 Roll 23\u00d720 in", "Traditional"])
+    _tile(web.ctx.workspace().root, 1000001)
+    bad = web.client.get(f"/api/orders/{rid}/print", params={"dpi": 50, "bleed": 5})
+    assert bad.status_code == 422
+    made = web.client.post(f"/api/orders/{rid}/print", json={"dpi": 50, "bleed": 0.5}).json()
+    plan = made["items"][0]["plan"]
+    assert (plan["file_width_px"], plan["bleed_in"]) == (1200, 0.5)
+    name = made["items"][0]["file"]
+    assert "bleed0.5in" in name
+    root = web.ctx.workspace().root
+    with Image.open(root / "print-files" / "orders" / str(rid) / name) as image:
+        assert image.size == (1200, 1050)

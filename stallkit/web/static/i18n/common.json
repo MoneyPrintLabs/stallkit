@@ -174,7 +174,7 @@
     "errors.invalid": "Kontrol edin: {message}",
     "errors.not_found": "Aranan kayıt bulunamadı.",
     "errors.rate_limited": "Etsy çok fazla istek aldı. Biraz bekleyip tekrar deneyin.",
-    "errors.etsy_error": "Etsy bir hata döndürdü ({status}).",
+    "errors.etsy_error": "Etsy bir hata döndürdü ({status}). {message}",
     "errors.tracking_restricted": "Etsy bu mağaza için kargo takip yüklemesine izin vermiyor.",
     "errors.busy": "Başka bir iş sürüyor. Bitince tekrar deneyin.",
     "errors.internal": "Beklenmeyen bir hata oldu. Ayrıntılar günlük dosyasında.",
@@ -190,7 +190,8 @@
     "errors.forbidden_host": "Bu adres stallkit tarafından sunulmuyor.",
     "errors.forbidden_origin": "Başka bir siteden gelen istekler reddedilir.",
     "errors.method_not_allowed": "Bu işlem burada desteklenmiyor.",
-    "errors.length_required": "Dosya boyutu bildirilmedi; tekrar deneyin."
+    "errors.length_required": "Dosya boyutu bildirilmedi; tekrar deneyin.",
+    "nav.niche": "Niş Bulucu"
   },
   "en": {
     "app.name": "stallkit",
@@ -367,7 +368,7 @@
     "errors.invalid": "Please check: {message}",
     "errors.not_found": "That could not be found.",
     "errors.rate_limited": "Etsy received too many requests. Wait a moment and try again.",
-    "errors.etsy_error": "Etsy returned an error ({status}).",
+    "errors.etsy_error": "Etsy returned an error ({status}). {message}",
     "errors.tracking_restricted": "Etsy does not allow tracking uploads for this shop.",
     "errors.busy": "Another job is running. Try again when it finishes.",
     "errors.internal": "Something unexpected went wrong. The details are in the log file.",
@@ -383,6 +384,7 @@
     "errors.forbidden_host": "This address is not served by stallkit.",
     "errors.forbidden_origin": "Requests from other sites are refused.",
     "errors.method_not_allowed": "This action is not supported here.",
-    "errors.length_required": "The upload size was missing; try again."
+    "errors.length_required": "The upload size was missing; try again.",
+    "nav.niche": "Niche Finder"
   }
 }
