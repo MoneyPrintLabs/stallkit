@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Search failed with "Offset exceeds the maximum allowed for anonymous requests"** (#14)
+  while drafts were created fine. The marketplace search was always sent without the
+  shop's OAuth token, and Etsy gives an anonymous request a much smaller paging window.
+  The stored token now goes with the search when there is one (and if it cannot be used,
+  the search is asked anonymously, as before). When Etsy still refuses a later page, the
+  pages already read are the sample, a little shorter, instead of an error; a refusal of
+  the first page is still raised.
+- A cell holding a number that is not a number ("nan", "inf", "1e400") is now a
+  validation error instead of a crash. `float()` reads those as numbers, but
+  `int(nan)` raises ValueError and `int(inf)` OverflowError, and neither was a
+  validation error, so one malformed cell took the whole batch down with a traceback
+  rather than failing its own row — in `listings push`, in `orders ship` and in the
+  app's order import. A price of "nan" also reached Etsy as `{"price": NaN}`, which
+  is not valid JSON; the local check that catches every other nonsense price now
+  catches it too.
+
 ## [0.7.0] — 2026-11-25
 
 ### Added
